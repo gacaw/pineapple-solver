@@ -1,108 +1,18 @@
-import { useState } from "react";
-
-// =====================================================================
-// Constants & card helpers
-// =====================================================================
+import { useState, useCallback, useEffect } from "react";
 
 const RANKS = ['2','3','4','5','6','7','8','9','T','J','Q','K','A'];
 const SUITS = ['h','d','c','s'];
 const SUIT_SYMBOLS = { h: '♥', d: '♦', c: '♣', s: '♠' };
 const SUIT_COLORS = { h: '#c0392b', d: '#c0392b', c: '#2c3e50', s: '#2c3e50' };
 const RANK_VALUES = { '2':2,'3':3,'4':4,'5':5,'6':6,'7':7,'8':8,'9':9,'T':10,'J':11,'Q':12,'K':13,'A':14 };
-const WILD_ID = 'WILD';
 
 function makeCard(rank, suit) { return { rank, suit, id: rank + suit }; }
-function makeWild(n) { return { rank: 'W', suit: '*', id: WILD_ID + n, isWild: true }; }
 
 function fullDeck() {
-  const base = RANKS.flatMap(r => SUITS.map(s => makeCard(r, s)));
-  return [...base, makeWild(1), makeWild(2)];
+  return RANKS.flatMap(r => SUITS.map(s => makeCard(r, s)));
 }
 
-function isWild(card) { return card && card.isWild; }
-
-function shuffle(arr) {
-  const a = [...arr];
-  for (let i = a.length-1; i > 0; i--) {
-    const j = Math.floor(Math.random()*(i+1));
-    [a[i],a[j]]=[a[j],a[i]];
-  }
-  return a;
-}
-
-// =====================================================================
-// Hand ranking
-// =====================================================================
-
-function handRank5WithWilds(cards) {
-  if (cards.length !== 5) return { class: 9, val: [0] };
-  const wilds = cards.filter(isWild).length;
-  const normals = cards.filter(c => !isWild(c));
-
-  if (wilds === 0) return handRank5Base(normals);
-
-  // HEURISTIC: approximates the best wild substitution instead of exhaustively
-  // searching all rank/suit assignments, so it can misjudge edge cases.
-  if (wilds >= 2) {
-    const ranks = normals.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
-    const suits = normals.map(c => c.suit);
-    if (wilds >= 3) return { class: 1, val: [14,13,12,11,10] };
-    const suitGroups = {};
-    normals.forEach(c => { if (!suitGroups[c.suit]) suitGroups[c.suit] = []; suitGroups[c.suit].push(RANK_VALUES[c.rank]); });
-    for (const s of SUITS) {
-      if ((suitGroups[s]||[]).length >= 1) {
-        const sr = (suitGroups[s]||[]).sort((a,b)=>b-a);
-        if (sr.length >= 1 && sr[0] >= 10) return { class: 1, val: [14,13,12,11,10] };
-      }
-    }
-    const topRank = ranks[0] || 14;
-    return { class: 2, val: [topRank, ranks[1] || 13] };
-  }
-  const ranks = normals.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
-  const suits = normals.map(c => c.suit);
-  const counts = {};
-  ranks.forEach(r => counts[r] = (counts[r]||0)+1);
-  const countVals = Object.values(counts).sort((a,b)=>b-a);
-  const uniqueRanks = Object.keys(counts).map(Number).sort((a,b)=>b-a);
-
-  const suitGroups = {};
-  normals.forEach(c => {
-    if (!suitGroups[c.suit]) suitGroups[c.suit] = [];
-    suitGroups[c.suit].push(RANK_VALUES[c.rank]);
-  });
-  for (const s of SUITS) {
-    const sr = (suitGroups[s]||[]).sort((a,b)=>b-a);
-    if (sr.length === 4) {
-      if (sr[0] - sr[3] <= 4) return { class: 1, val: [sr[0]+1 <= 14 ? sr[0]+1 : sr[3]-1, ...sr] };
-      if (sr[0] === 14 && sr[1]===13 && sr[2]===12 && sr[3]===11) return { class: 1, val: [14,13,12,11,10] };
-    }
-  }
-
-  const flushSuit = SUITS.find(s => (suitGroups[s]||[]).length === 4);
-
-  if (countVals[0] === 4) return { class: 1, val: [uniqueRanks[0],uniqueRanks[0],uniqueRanks[0],uniqueRanks[0],uniqueRanks[0]] }; // 5-of-a-kind -> treat as best SF
-  if (countVals[0] === 3) return { class: 2, val: [uniqueRanks.find(r=>counts[r]===3), uniqueRanks.find(r=>counts[r]===3)] }; // quads
-  if (countVals[0] === 2 && countVals[1] === 2) {
-    const pairs = uniqueRanks.filter(r=>counts[r]===2);
-    return { class: 3, val: [pairs[0], pairs[1]] };
-  }
-  if (flushSuit) {
-    const fr = (suitGroups[flushSuit]).sort((a,b)=>b-a);
-    return { class: 4, val: [fr[0]+1 <= 14 ? fr[0]+1 : 14, ...fr] };
-  }
-
-  if (uniqueRanks.length === 4) {
-    if (uniqueRanks[0] - uniqueRanks[3] <= 4) {
-      const missing = uniqueRanks[0] + 1 <= 14 ? uniqueRanks[0]+1 : uniqueRanks[3]-1;
-      return { class: 5, val: [Math.max(missing, uniqueRanks[0]), ...uniqueRanks] };
-    }
-  }
-  if (countVals[0] === 2) return { class: 6, val: [uniqueRanks.find(r=>counts[r]===2), ...uniqueRanks.filter(r=>counts[r]===1), 14] }; // trips (wild matches pair)
-
-  return { class: 8, val: [uniqueRanks[0], ...uniqueRanks] };
-}
-
-function handRank5Base(cards) {
+function handRank5(cards) {
   if (cards.length !== 5) return { class: 9, val: [0] };
   const ranks = cards.map(c => RANK_VALUES[c.rank]).sort((a,b) => b-a);
   const suits = cards.map(c => c.suit);
@@ -128,29 +38,7 @@ function handRank5Base(cards) {
   return { class: 9, val: uniqueRanks };
 }
 
-function handRank5(cards) {
-  const wilds = cards.filter(isWild).length;
-  if (wilds > 0) return handRank5WithWilds(cards);
-  return handRank5Base(cards);
-}
-
-function handRank3WithWilds(cards) {
-  if (cards.length !== 3) return { class: 9, val: [0] };
-  const wilds = cards.filter(isWild).length;
-  const normals = cards.filter(c => !isWild(c));
-  if (wilds === 0) return handRank3Base(normals.length === 3 ? normals : cards);
-
-  const ranks = normals.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
-  const counts = {};
-  ranks.forEach(r => counts[r] = (counts[r]||0)+1);
-
-  if (wilds >= 2) return { class: 1, val: [14,14,14] };
-
-  if (counts[ranks[0]] >= 2) return { class: 1, val: [ranks[0],ranks[0],ranks[0]] };
-  return { class: 2, val: [14, ranks[0], ranks[1]] };
-}
-
-function handRank3Base(cards) {
+function handRank3(cards) {
   if (cards.length !== 3) return { class: 9, val: [0] };
   const ranks = cards.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
   const counts = {};
@@ -162,12 +50,6 @@ function handRank3Base(cards) {
   return { class: 3, val: uniqueRanks };
 }
 
-function handRank3(cards) {
-  const wilds = cards.filter(isWild).length;
-  if (wilds > 0) return handRank3WithWilds(cards);
-  return handRank3Base(cards);
-}
-
 function compareHands(a, b) {
   if (a.class !== b.class) return a.class < b.class ? 1 : -1;
   for (let i = 0; i < Math.max(a.val.length, b.val.length); i++) {
@@ -176,20 +58,6 @@ function compareHands(a, b) {
   }
   return 0;
 }
-
-function handName5(r) {
-  const names = ['','Straight flush','Four of a kind','Full house','Flush','Straight','Three of a kind','Two pair','Pair','High card'];
-  return names[r.class] || 'High card';
-}
-function handName3(r) {
-  if (r.class === 1) return 'Three of a kind';
-  if (r.class === 2) return 'Pair';
-  return 'High card';
-}
-
-// =====================================================================
-// Board rules (legality & Fantasy Land qualification)
-// =====================================================================
 
 function isLegalBoard(top, middle, bottom) {
   if (top.length !== 3 || middle.length !== 5 || bottom.length !== 5) return false;
@@ -209,9 +77,55 @@ function qualifiesFL(top) {
   return false;
 }
 
-// =====================================================================
-// Solver / Monte Carlo simulation
-// =====================================================================
+function handName5(r) {
+  const names = ['','Straight flush','Four of a kind','Full house','Flush','Straight','Three of a kind','Two pair','Pair','High card'];
+  return names[r.class] || 'High card';
+}
+function handName3(r) {
+  if (r.class === 1) return 'Three of a kind';
+  if (r.class === 2) return 'Pair';
+  return 'High card';
+}
+
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length-1; i > 0; i--) {
+    const j = Math.floor(Math.random()*(i+1));
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+  return a;
+}
+
+// Once the top row is fixed, whether it can ever qualify for Fantasy Land is
+// fixed too (mid/bottom don't affect it) - so branches that provably can't
+// reach FL are cut here instead of exhaustively searching mid/bottom for them.
+// Legal% for those cut branches falls back to a single fast fill, since it's
+// only ever used as a tiebreaker (see the scoring in analyzeOptions).
+function fastFillLegal(top, middle, bottom, remaining) {
+  let idx = 0;
+  const t = [...top], m = [...middle], b = [...bottom];
+  while (t.length < 3 || m.length < 5 || b.length < 5) {
+    if (idx >= remaining.length) return false;
+    const card = remaining[idx++];
+    if (b.length < 5) b.push(card);
+    else if (m.length < 5) m.push(card);
+    else t.push(card);
+  }
+  return isLegalBoard(t, m, b);
+}
+
+// With 2 of 3 top slots filled, checks (against the actual remaining deck)
+// whether any legal 3rd card could still make the top row qualify for FL.
+function topCanQualify(top, remaining) {
+  const [a, b] = top.map(c => RANK_VALUES[c.rank]);
+  if (a === b) {
+    if (a >= 12) return true;
+    return remaining.some(c => RANK_VALUES[c.rank] === a);
+  }
+  const hi = Math.max(a, b);
+  if (hi >= 12) return remaining.some(c => RANK_VALUES[c.rank] === hi);
+  return false;
+}
 
 function smartComplete(top, middle, bottom, remaining, roundsLeft) {
   const topN = 3 - top.length;
@@ -225,6 +139,13 @@ function smartComplete(top, middle, bottom, remaining, roundsLeft) {
       return { legal: leg, fl: leg && qualifiesFL(top) };
     }
     return { legal: false, fl: false };
+  }
+
+  if (top.length === 3 && !qualifiesFL(top)) {
+    return { legal: fastFillLegal(top, middle, bottom, remaining), fl: false };
+  }
+  if (top.length === 2 && !topCanQualify(top, remaining)) {
+    return { legal: fastFillLegal(top, middle, bottom, remaining), fl: false };
   }
 
   const draw = remaining.slice(0, 3);
@@ -244,19 +165,24 @@ function smartComplete(top, middle, bottom, remaining, roundsLeft) {
   const placeCombos = choose(toPlace, draw);
 
   for (const placed of placeCombos) {
-    function assignCards(cards, tS, mS, bS, addT, addM, addB) {
+    // Branch only on whether each kept card goes to top, since that's what
+    // decides FL. Cards not going to top are filled into mid then bottom
+    // deterministically - which of those two rows they land in only affects
+    // the legal% tiebreaker, not FL%.
+    function assignCards(cards, tS, restS, addT, addRest) {
       if (cards.length === 0) {
-        const result = smartComplete([...top,...addT], [...middle,...addM], [...bottom,...addB], rest, roundsLeft-1);
+        let m = [...middle], b = [...bottom];
+        for (const c of addRest) { if (m.length < 5) m.push(c); else b.push(c); }
+        const result = smartComplete([...top,...addT], m, b, rest, roundsLeft-1);
         if (result.fl) bestFL = true;
         if (result.legal) bestLegal = true;
         return;
       }
       const [card, ...rem] = cards;
-      if (tS > 0) assignCards(rem, tS-1, mS, bS, [...addT,card], addM, addB);
-      if (mS > 0) assignCards(rem, tS, mS-1, bS, addT, [...addM,card], addB);
-      if (bS > 0) assignCards(rem, tS, mS, bS-1, addT, addM, [...addB,card]);
+      if (tS > 0) assignCards(rem, tS-1, restS, [...addT,card], addRest);
+      if (restS > 0) assignCards(rem, tS, restS-1, addT, [...addRest,card]);
     }
-    assignCards(placed, topN, midN, botN, [], [], []);
+    assignCards(placed, topN, midN + botN, [], []);
     if (bestFL) break;
   }
 
@@ -279,6 +205,34 @@ function monteCarloEval(top, middle, bottom, usedCards, nSims = 400) {
     if (result.legal) legal++;
     if (result.fl) fl++;
   }
+  return { flPct: fl / nSims, legalPct: legal / nSims };
+}
+
+// Same simulation as monteCarloEval, but run in small batches with a yield
+// back to the event loop in between, so a progress bar can be driven off
+// onTick while the computation runs.
+async function monteCarloEvalAsync(top, middle, bottom, usedCards, nSims, onTick) {
+  const used = new Set(usedCards.map(c=>c.id));
+  const remaining = fullDeck().filter(c => !used.has(c.id));
+  const topN = 3 - top.length;
+  const midN = 5 - middle.length;
+  const botN = 5 - bottom.length;
+  const slotsLeft = topN + midN + botN;
+  const roundsLeft = Math.ceil(slotsLeft / 2);
+
+  const BATCH = 20;
+  let legal = 0, fl = 0;
+  for (let i = 0; i < nSims; i++) {
+    const shuffled = shuffle(remaining);
+    const result = smartComplete(top, middle, bottom, shuffled, roundsLeft);
+    if (result.legal) legal++;
+    if (result.fl) fl++;
+    if ((i + 1) % BATCH === 0) {
+      onTick(BATCH);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  if (nSims % BATCH !== 0) onTick(nSims % BATCH);
   return { flPct: fl / nSims, legalPct: legal / nSims };
 }
 
@@ -334,10 +288,6 @@ function generatePlacements(draw, top, middle, bottom) {
   return results.filter(r => { if (seen.has(r.key)) return false; seen.add(r.key); return true; });
 }
 
-// =====================================================================
-// UI components
-// =====================================================================
-
 function CardView({ card, size = 'md', highlight, dimmed }) {
   const sizes = {
     sm: { w:36, h:50, rank:12, suit:10, pad:3 },
@@ -345,13 +295,12 @@ function CardView({ card, size = 'md', highlight, dimmed }) {
     lg: { w:64, h:90, rank:22, suit:16, pad:6 },
   };
   const s = sizes[size];
-  const wild = isWild(card);
-  const color = wild ? '#7c3aed' : SUIT_COLORS[card.suit];
+  const color = SUIT_COLORS[card.suit];
   return (
     <div style={{
       width: s.w, height: s.h,
-      background: wild ? '#f5f3ff' : (highlight ? '#fffbe6' : 'var(--surface-2)'),
-      border: `${highlight ? '2px solid #f39c12' : wild ? '1.5px solid #7c3aed' : '0.5px solid var(--border)'}`,
+      background: highlight ? '#fffbe6' : 'var(--surface-2)',
+      border: `${highlight ? '2px solid #f39c12' : '0.5px solid var(--border)'}`,
       borderRadius: 6,
       display: 'flex', flexDirection: 'column',
       alignItems: 'center', justifyContent: 'center',
@@ -360,13 +309,8 @@ function CardView({ card, size = 'md', highlight, dimmed }) {
       flexShrink: 0,
       position: 'relative',
     }}>
-      {wild
-        ? <span style={{ fontSize: s.rank - 2, fontWeight: 700, color, lineHeight: 1 }}>W</span>
-        : <>
-            <span style={{ fontSize: s.rank, fontWeight: 600, color, lineHeight: 1 }}>{card.rank}</span>
-            <span style={{ fontSize: s.suit, color, lineHeight: 1 }}>{SUIT_SYMBOLS[card.suit]}</span>
-          </>
-      }
+      <span style={{ fontSize: s.rank, fontWeight: 600, color, lineHeight: 1 }}>{card.rank}</span>
+      <span style={{ fontSize: s.suit, color, lineHeight: 1 }}>{SUIT_SYMBOLS[card.suit]}</span>
     </div>
   );
 }
@@ -412,10 +356,6 @@ function PctBar({ pct, color }) {
   );
 }
 
-// =====================================================================
-// Main App component
-// =====================================================================
-
 const STAGES = ['deal','place','done'];
 
 export default function App() {
@@ -428,6 +368,7 @@ export default function App() {
   const [stage, setStage] = useState('setup');
   const [results, setResults] = useState([]);
   const [computing, setComputing] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [selected, setSelected] = useState(null);
   const [customCards, setCustomCards] = useState('');
   const [inputMode, setInputMode] = useState('custom');
@@ -456,14 +397,8 @@ export default function App() {
   function parseCardInput(str) {
     const tokens = str.trim().toUpperCase().split(/[\s,]+/);
     const cards = [];
-    let wildCount = 0;
     for (const t of tokens) {
       if (!t) continue;
-      if (t === 'W' || t === 'WILD' || t === 'WW') {
-        const n = t === 'WW' ? 2 : 1;
-        for (let i = 0; i < n; i++) cards.push(makeWild(++wildCount));
-        continue;
-      }
       const rank = t.slice(0,-1);
       const suit = t.slice(-1).toLowerCase();
       if (RANKS.includes(rank) && SUITS.includes(suit)) {
@@ -476,9 +411,9 @@ export default function App() {
   function loadCustomHand() {
     const parsed = parseCardInput(customCards);
     if (parsed.length < 3 || parsed.length > 5) return;
-    const normalIds = new Set(parsed.filter(c=>!isWild(c)).map(c=>c.id));
-    if (normalIds.size !== parsed.filter(c=>!isWild(c)).length) return;
-    const remaining = fullDeck().filter(c=>!normalIds.has(c.id) && !isWild(c));
+    const ids = new Set(parsed.map(c=>c.id));
+    if (ids.size !== parsed.length) return;
+    const remaining = fullDeck().filter(c=>!ids.has(c.id));
     setTop([]); setMiddle([]); setBottom([]);
     setDraw(parsed);
     setDeck(shuffle(remaining));
@@ -488,28 +423,38 @@ export default function App() {
     setStage('place');
   }
 
-  function analyzeOptions() {
+  async function analyzeOptions() {
     setComputing(true);
-    setTimeout(() => {
-      const placements = generatePlacements(draw, top, middle, bottom);
-      const scored = placements.map(p => {
-        const newTop = [...top, ...p.addTop];
-        const newMid = [...middle, ...p.addMid];
-        const newBot = [...bottom, ...p.addBot];
-        const used = [...newTop, ...newMid, ...newBot, ...p.discarded];
-        // Use smart simulation: primary sort is FL%, secondary is legal%
-        // nSims kept moderate for speed; smart completion means each sim is more informative
-        const { flPct, legalPct } = monteCarloEval(newTop, newMid, newBot, used, 300);
-        // Score: FL% is the only thing that matters. Legal% is tiebreaker only.
-        // Multiply legalPct by tiny factor so FL% always dominates.
-        const score = flPct * 1000 + legalPct;
-        return { ...p, flPct, legalPct, score, newTop, newMid, newBot };
+    await new Promise(r => setTimeout(r, 0));
+
+    const NSIMS = 300;
+    const placements = generatePlacements(draw, top, middle, bottom);
+    const total = placements.length * NSIMS;
+    let done = 0;
+    setProgress({ done: 0, total });
+
+    const scored = [];
+    for (const p of placements) {
+      const newTop = [...top, ...p.addTop];
+      const newMid = [...middle, ...p.addMid];
+      const newBot = [...bottom, ...p.addBot];
+      const used = [...newTop, ...newMid, ...newBot, ...p.discarded];
+      // Use smart simulation: primary sort is FL%, secondary is legal%
+      // nSims kept moderate for speed; smart completion means each sim is more informative
+      const { flPct, legalPct } = await monteCarloEvalAsync(newTop, newMid, newBot, used, NSIMS, n => {
+        done += n;
+        setProgress({ done, total });
       });
-      // Primary: FL%. Secondary: legal%. Tertiary: nothing.
-      scored.sort((a,b) => b.score - a.score);
-      setResults(scored.slice(0,8));
-      setComputing(false);
-    }, 10);
+      // Score: FL% is the only thing that matters. Legal% is tiebreaker only.
+      // Multiply legalPct by tiny factor so FL% always dominates.
+      const score = flPct * 1000 + legalPct;
+      scored.push({ ...p, flPct, legalPct, score, newTop, newMid, newBot });
+    }
+    // Primary: FL%. Secondary: legal%. Tertiary: nothing.
+    scored.sort((a,b) => b.score - a.score);
+    setResults(scored.slice(0,8));
+    setComputing(false);
+    setProgress({ done: 0, total: 0 });
   }
 
   function applyPlacement(p) {
@@ -554,7 +499,7 @@ export default function App() {
           </div>
           {inputMode === 'custom' && (
             <div style={{ marginBottom:12 }}>
-              <p style={{ fontSize:12, color:'var(--text-muted)', margin:'0 0 6px' }}>Enter 3–5 cards, e.g. <code>Ah Kd Qh Jh 9h</code> — use <code>W</code> for wild</p>
+              <p style={{ fontSize:12, color:'var(--text-muted)', margin:'0 0 6px' }}>Enter 3–5 cards, e.g. <code>Ah Kd Qh Jh 9h</code></p>
               <div style={{ display:'flex', gap:8 }}>
                 <input value={customCards} onChange={e=>setCustomCards(e.target.value)}
                   placeholder="Ah Kd Qh Jh 9h"
@@ -598,8 +543,13 @@ export default function App() {
               {draw.length > 0 && (
                 <button onClick={analyzeOptions} disabled={computing}
                   style={{ width:'100%', padding:'7px', fontSize:12, cursor:'pointer', border:'0.5px solid var(--border-accent)', borderRadius:'var(--radius)', background:'var(--bg-accent)', color:'var(--text-accent)' }}>
-                  {computing ? 'Computing...' : 'Find best play ↗'}
+                  {computing ? `Computing... ${progress.total ? Math.round(100*progress.done/progress.total) : 0}%` : 'Find best play ↗'}
                 </button>
+              )}
+              {computing && progress.total > 0 && (
+                <div style={{ marginTop:6 }}>
+                  <PctBar pct={progress.done/progress.total} color='var(--fill-accent)' />
+                </div>
               )}
             </div>
           </div>
