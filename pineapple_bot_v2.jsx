@@ -1,4 +1,8 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState } from "react";
+
+// =====================================================================
+// Constants & card helpers
+// =====================================================================
 
 const RANKS = ['2','3','4','5','6','7','8','9','T','J','Q','K','A'];
 const SUITS = ['h','d','c','s'];
@@ -17,7 +21,19 @@ function fullDeck() {
 
 function isWild(card) { return card && card.isWild; }
 
-// Evaluate best possible 5-card hand with N wilds substituting optimally
+function shuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length-1; i > 0; i--) {
+    const j = Math.floor(Math.random()*(i+1));
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+  return a;
+}
+
+// =====================================================================
+// Hand ranking
+// =====================================================================
+
 function handRank5WithWilds(cards) {
   if (cards.length !== 5) return { class: 9, val: [0] };
   const wilds = cards.filter(isWild).length;
@@ -25,55 +41,23 @@ function handRank5WithWilds(cards) {
 
   if (wilds === 0) return handRank5Base(normals);
 
-  // Try substituting each wild as every possible rank+suit and take best result
-  // With wilds, we can always make the best possible hand:
-  // 5 wilds or 4 wilds = royal SF; 3 wilds = best is 5-of-a-kind (treat as SF for ranking)
-  // For simplicity, enumerate all combos
-  let best = { class: 9, val: [0] };
-
-  function trySubstitutions(remaining, chosen) {
-    if (chosen.length === wilds) {
-      const hand = [...normals, ...chosen];
-      const r = handRank5Base(hand);
-      if (compareHands(r, best) > 0) best = r;
-      return;
-    }
-    for (const rank of RANKS) {
-      for (const suit of SUITS) {
-        // Avoid exact duplicates with existing normals (same card can't appear twice)
-        const id = rank + suit;
-        if (normals.find(c => c.id === id)) continue;
-        if (chosen.find(c => c.id === id)) continue;
-        trySubstitutions(remaining - 1, [...chosen, { rank, suit, id }]);
-      }
-    }
-  }
-
-  // Optimization: with wilds, we know the best hand class achievable:
-  // wilds=1: can make quads if we have trips, full house if two pair, etc.
-  // Instead of brute force, use smart shortcuts:
+  // HEURISTIC: approximates the best wild substitution instead of exhaustively
+  // searching all rank/suit assignments, so it can misjudge edge cases.
   if (wilds >= 2) {
-    // 2+ wilds: always at least 4-of-a-kind with highest existing rank, or SF
     const ranks = normals.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
     const suits = normals.map(c => c.suit);
-    if (wilds >= 3) return { class: 1, val: [14,13,12,11,10] }; // effectively royal SF
-    // wilds === 2
-    // Check for SF draw (3 to a SF)
+    if (wilds >= 3) return { class: 1, val: [14,13,12,11,10] };
     const suitGroups = {};
     normals.forEach(c => { if (!suitGroups[c.suit]) suitGroups[c.suit] = []; suitGroups[c.suit].push(RANK_VALUES[c.rank]); });
     for (const s of SUITS) {
       if ((suitGroups[s]||[]).length >= 1) {
         const sr = (suitGroups[s]||[]).sort((a,b)=>b-a);
-        // Can we make a SF? Need 3 consecutive in same suit with 2 wilds filling gaps
-        // Simplified: if we have any 3 of same suit, try to build SF
         if (sr.length >= 1 && sr[0] >= 10) return { class: 1, val: [14,13,12,11,10] };
       }
     }
-    // Default: quads with best rank
     const topRank = ranks[0] || 14;
     return { class: 2, val: [topRank, ranks[1] || 13] };
   }
-  // wilds === 1: smart evaluation
   const ranks = normals.map(c => RANK_VALUES[c.rank]).sort((a,b)=>b-a);
   const suits = normals.map(c => c.suit);
   const counts = {};
@@ -81,7 +65,6 @@ function handRank5WithWilds(cards) {
   const countVals = Object.values(counts).sort((a,b)=>b-a);
   const uniqueRanks = Object.keys(counts).map(Number).sort((a,b)=>b-a);
 
-  // Check for SF draw (4 to a SF)
   const suitGroups = {};
   normals.forEach(c => {
     if (!suitGroups[c.suit]) suitGroups[c.suit] = [];
@@ -90,26 +73,24 @@ function handRank5WithWilds(cards) {
   for (const s of SUITS) {
     const sr = (suitGroups[s]||[]).sort((a,b)=>b-a);
     if (sr.length === 4) {
-      // Check if they span at most 5 values (SF possible with 1 wild)
       if (sr[0] - sr[3] <= 4) return { class: 1, val: [sr[0]+1 <= 14 ? sr[0]+1 : sr[3]-1, ...sr] };
-      // A-high SF
       if (sr[0] === 14 && sr[1]===13 && sr[2]===12 && sr[3]===11) return { class: 1, val: [14,13,12,11,10] };
     }
   }
-  // 4 of same suit = flush
+
   const flushSuit = SUITS.find(s => (suitGroups[s]||[]).length === 4);
 
   if (countVals[0] === 4) return { class: 1, val: [uniqueRanks[0],uniqueRanks[0],uniqueRanks[0],uniqueRanks[0],uniqueRanks[0]] }; // 5-of-a-kind -> treat as best SF
   if (countVals[0] === 3) return { class: 2, val: [uniqueRanks.find(r=>counts[r]===3), uniqueRanks.find(r=>counts[r]===3)] }; // quads
   if (countVals[0] === 2 && countVals[1] === 2) {
     const pairs = uniqueRanks.filter(r=>counts[r]===2);
-    return { class: 3, val: [pairs[0], pairs[1]] }; // full house
+    return { class: 3, val: [pairs[0], pairs[1]] };
   }
   if (flushSuit) {
     const fr = (suitGroups[flushSuit]).sort((a,b)=>b-a);
     return { class: 4, val: [fr[0]+1 <= 14 ? fr[0]+1 : 14, ...fr] };
   }
-  // Straight draw check
+
   if (uniqueRanks.length === 4) {
     if (uniqueRanks[0] - uniqueRanks[3] <= 4) {
       const missing = uniqueRanks[0] + 1 <= 14 ? uniqueRanks[0]+1 : uniqueRanks[3]-1;
@@ -117,7 +98,7 @@ function handRank5WithWilds(cards) {
     }
   }
   if (countVals[0] === 2) return { class: 6, val: [uniqueRanks.find(r=>counts[r]===2), ...uniqueRanks.filter(r=>counts[r]===1), 14] }; // trips (wild matches pair)
-  // Wild makes a pair with highest card
+
   return { class: 8, val: [uniqueRanks[0], ...uniqueRanks] };
 }
 
@@ -163,10 +144,10 @@ function handRank3WithWilds(cards) {
   const counts = {};
   ranks.forEach(r => counts[r] = (counts[r]||0)+1);
 
-  if (wilds >= 2) return { class: 1, val: [14,14,14] }; // trip aces
-  // wilds === 1
-  if (counts[ranks[0]] >= 2) return { class: 1, val: [ranks[0],ranks[0],ranks[0]] }; // trips
-  return { class: 2, val: [14, ranks[0], ranks[1]] }; // pair of aces (wild=ace)
+  if (wilds >= 2) return { class: 1, val: [14,14,14] };
+
+  if (counts[ranks[0]] >= 2) return { class: 1, val: [ranks[0],ranks[0],ranks[0]] };
+  return { class: 2, val: [14, ranks[0], ranks[1]] };
 }
 
 function handRank3Base(cards) {
@@ -196,6 +177,20 @@ function compareHands(a, b) {
   return 0;
 }
 
+function handName5(r) {
+  const names = ['','Straight flush','Four of a kind','Full house','Flush','Straight','Three of a kind','Two pair','Pair','High card'];
+  return names[r.class] || 'High card';
+}
+function handName3(r) {
+  if (r.class === 1) return 'Three of a kind';
+  if (r.class === 2) return 'Pair';
+  return 'High card';
+}
+
+// =====================================================================
+// Board rules (legality & Fantasy Land qualification)
+// =====================================================================
+
 function isLegalBoard(top, middle, bottom) {
   if (top.length !== 3 || middle.length !== 5 || bottom.length !== 5) return false;
   const tr = handRank3(top);
@@ -214,24 +209,9 @@ function qualifiesFL(top) {
   return false;
 }
 
-function handName5(r) {
-  const names = ['','Straight flush','Four of a kind','Full house','Flush','Straight','Three of a kind','Two pair','Pair','High card'];
-  return names[r.class] || 'High card';
-}
-function handName3(r) {
-  if (r.class === 1) return 'Three of a kind';
-  if (r.class === 2) return 'Pair';
-  return 'High card';
-}
-
-function shuffle(arr) {
-  const a = [...arr];
-  for (let i = a.length-1; i > 0; i--) {
-    const j = Math.floor(Math.random()*(i+1));
-    [a[i],a[j]]=[a[j],a[i]];
-  }
-  return a;
-}
+// =====================================================================
+// Solver / Monte Carlo simulation
+// =====================================================================
 
 function smartComplete(top, middle, bottom, remaining, roundsLeft) {
   const topN = 3 - top.length;
@@ -354,6 +334,10 @@ function generatePlacements(draw, top, middle, bottom) {
   return results.filter(r => { if (seen.has(r.key)) return false; seen.add(r.key); return true; });
 }
 
+// =====================================================================
+// UI components
+// =====================================================================
+
 function CardView({ card, size = 'md', highlight, dimmed }) {
   const sizes = {
     sm: { w:36, h:50, rank:12, suit:10, pad:3 },
@@ -427,6 +411,10 @@ function PctBar({ pct, color }) {
     </div>
   );
 }
+
+// =====================================================================
+// Main App component
+// =====================================================================
 
 const STAGES = ['deal','place','done'];
 
